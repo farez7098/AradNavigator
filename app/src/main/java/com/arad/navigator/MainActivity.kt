@@ -6,10 +6,10 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
-import android.location.LocationManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.*
+import android.provider.MediaStore
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -25,7 +25,6 @@ import com.arad.navigator.databinding.ActivityMainBinding
 import com.google.android.gms.location.*
 import com.google.android.material.chip.Chip
 import okhttp3.*
-import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.MapLibre
 import org.maplibre.android.annotations.Marker
@@ -65,6 +64,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var isOfflineMode = false
 
     private var awaitingMusicGenre = false
+    private var musicDialog: AlertDialog? = null
     private var isKeepAwakeActive = false
     private var mediaPlayer: MediaPlayer? = null
     private val handler = Handler(Looper.getMainLooper())
@@ -89,6 +89,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    // انتخاب مستقیم فایل صوتی از گوشی در صورت نیاز
+    private val pickAudioLauncher = registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        uri?.let {
+            playAudioFromUri(it, "آهنگ انتخابی شما")
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         MapLibre.getInstance(this)
@@ -107,12 +114,17 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     }
 
     private fun requestAppPermissions() {
-        val perms = arrayOf(
+        val perms = mutableListOf(
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.ACCESS_COARSE_LOCATION,
             Manifest.permission.RECORD_AUDIO
         )
-        ActivityCompat.requestPermissions(this, perms, 100)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            perms.add(Manifest.permission.READ_MEDIA_AUDIO)
+        } else {
+            perms.add(Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+        ActivityCompat.requestPermissions(this, perms.toTypedArray(), 100)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -134,11 +146,9 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.mapView.onCreate(savedInstanceState)
         binding.mapView.getMapAsync { map ->
             mapLibreMap = map
-            // استفاده از نقشه برداری دقیق OpenFreeMap با نمایش کامل نام خیابان‌های ایران
             map.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")) {
                 startLocationUpdates()
             }
-
             map.addOnMapLongClickListener { point ->
                 setDestinationAndRoute(point, "مقصد انتخابی روی نقشه")
                 true
@@ -150,7 +160,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun startLocationUpdates() {
         if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
 
-        // دریافت سریع آخرین موقعیت شناخته‌شده گوشی تا نقشه گیج نزند
         fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
             if (loc != null && !firstGpsFixDone) {
                 updateUserPositionOnMap(loc, moveCamera = true)
@@ -229,7 +238,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.btnChangePhoto.setOnClickListener { pickImageLauncher.launch("image/*") }
         binding.btnVoiceCommand.setOnClickListener { startVoiceRecognition() }
 
-        // دکمه قفل مجدد دوربین روی موقعیت فعلی کاربر
         binding.fabMyLocation.setOnClickListener {
             val loc = currentLocation
             if (loc != null) {
@@ -243,14 +251,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
-        // دکمه ذره‌بین کنار کادر جستجو
         binding.btnSearchAction.setOnClickListener {
             hideKeyboard()
             val q = binding.etSearch.text.toString().trim()
             if (q.isNotEmpty()) handleTextOrVoiceQuery(q)
         }
 
-        // دکمه جستجوی کیبورد گوشی
         binding.etSearch.setOnEditorActionListener { v, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
                 hideKeyboard()
@@ -260,7 +266,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             } else false
         }
 
-        // دکمه شروع مسیریابی
         binding.btnStartNavigation.setOnClickListener {
             val dest = destinationLocation
             if (dest == null) {
@@ -285,18 +290,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             }
         }
 
-        // دکمه نقشه و مسیریابی آفلاین
-        binding.btnOfflineMap.setOnClickListener {
-            showOfflineManagerDialog()
-        }
-
+        binding.btnOfflineMap.setOnClickListener { showOfflineManagerDialog() }
         binding.fabSavePlace.setOnClickListener { showSavePlaceDialog() }
         binding.fabKeepAwake.setOnClickListener { toggleKeepAwakeMode() }
 
+        // دکمه پخش موزیک (باز کردن پنجره انتخاب لمسی + گوش دادن صوتی هم‌زمان)
         binding.fabMusic.setOnClickListener {
-            awaitingMusicGenre = true
-            speak("چه سبکی پخش کنم؟ شاد، غمگین، رپ یا قدیمی؟")
-            handler.postDelayed({ startVoiceRecognition() }, 2500)
+            openMusicGenreSelector()
         }
 
         binding.btnSettings.setOnClickListener { showNavigationSettingsDialog() }
@@ -312,6 +312,123 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val start = currentLocation
             val end = destinationLocation
             if (start != null && end != null) calculateRoute(start, end)
+        }
+    }
+
+    // پنجره انتخاب سبک موسیقی (هم با لمس گزینه و هم با فرمان صوتی کار می‌کند)
+    private fun openMusicGenreSelector() {
+        awaitingMusicGenre = true
+        speak("چه سبکی پخش کنم؟ شاد، غمگین، رپ یا قدیمی؟")
+
+        val options = arrayOf(
+            "🔥 رپ (Rap)",
+            "💃 شاد (Happy)",
+            "🌧️ غمگین (Sad)",
+            "📻 قدیمی (Classic)",
+            "📂 انتخاب آهنگ دلخواه از حافظه گوشی",
+            "⏹️ توقف پخش آهنگ"
+        )
+
+        musicDialog?.dismiss()
+        musicDialog = AlertDialog.Builder(this)
+            .setTitle("انتخاب سبک موسیقی (بگویید یا لمس کنید)")
+            .setItems(options) { _, which ->
+                awaitingMusicGenre = false
+                when (which) {
+                    0 -> playMusicByGenre("rap", "آهنگ رپ")
+                    1 -> playMusicByGenre("happy", "آهنگ شاد")
+                    2 -> playMusicByGenre("sad", "آهنگ غمگین")
+                    3 -> playMusicByGenre("classic", "آهنگ قدیمی")
+                    4 -> pickAudioLauncher.launch("audio/*")
+                    5 -> {
+                        mediaPlayer?.stop()
+                        mediaPlayer?.release()
+                        mediaPlayer = null
+                        speak("پخش موسیقی متوقف شد.")
+                    }
+                }
+            }
+            .setOnDismissListener { awaitingMusicGenre = false }
+            .show()
+
+        // روشن شدن خودکار میکروفون بعد از سوال دستیار تا اگر راننده خواست با صدا جواب بدهد
+        handler.postDelayed({
+            if (awaitingMusicGenre) startVoiceRecognition()
+        }, 2300)
+    }
+
+    // پخش آهنگ از پوشه داخلی برنامه یا پیدا کردن خودکار از آهنگ‌های گوشی
+    private fun playMusicByGenre(genre: String, title: String) {
+        musicDialog?.dismiss()
+        try {
+            mediaPlayer?.release()
+            val afd = assets.openFd("music/${genre}_1.mp3")
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                setVolume(0.45f, 0.45f)
+                isLooping = true
+                prepare()
+                start()
+            }
+            speak("در حال پخش $title. مسیریاب همچنان فعال است.")
+        } catch (e: Exception) {
+            // اگر فایل داخل assets نبود، از آهنگ‌های موجود در حافظه گوشی پخش می‌کند
+            playFromDeviceMusicLibrary(genre, title)
+        }
+    }
+
+    private fun playFromDeviceMusicLibrary(genre: String, title: String) {
+        val uri = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        val projection = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE)
+        val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0"
+
+        try {
+            contentResolver.query(uri, projection, selection, null, null)?.use { cursor ->
+                val tracks = mutableListOf<Pair<Uri, String>>()
+                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media._ID)
+                val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
+
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(idCol)
+                    val trackTitle = cursor.getString(titleCol) ?: ""
+                    val trackUri = Uri.withAppendedPath(uri, id.toString())
+                    tracks.add(trackUri to trackTitle)
+                }
+
+                if (tracks.isNotEmpty()) {
+                    val keywords = when (genre) {
+                        "rap" -> listOf("rap", "رپ", "یاس", "پیشرو", "حصین", "تتلو", "شایع")
+                        "sad" -> listOf("sad", "غم", "محسن", "چاوشی", "یگانه", "شادمهر")
+                        "classic" -> listOf("old", "قدیمی", "هایده", "مهستی", "معین", "ابی", "داریوش", "گوگوش")
+                        else -> listOf("shad", "شاد", "بندری", "ماکان", "بهنام", "بانی")
+                    }
+                    val matched = tracks.firstOrNull { (_, name) ->
+                        keywords.any { kw -> name.contains(kw, ignoreCase = true) }
+                    } ?: tracks.random()
+
+                    playAudioFromUri(matched.first, "$title (${matched.second})")
+                } else {
+                    speak("هیچ آهنگی در گوشی پیدا نشد. گزینه انتخاب آهنگ از حافظه را بزنید.")
+                }
+            }
+        } catch (e: Exception) {
+            speak("برای پخش آهنگ‌های گوشی، دسترسی به فایل‌های صوتی را تایید کنید.")
+        }
+    }
+
+    private fun playAudioFromUri(audioUri: Uri, label: String) {
+        try {
+            mediaPlayer?.release()
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(applicationContext, audioUri)
+                setVolume(0.45f, 0.45f)
+                isLooping = true
+                prepare()
+                start()
+            }
+            speak("در حال پخش $label")
+        } catch (e: Exception) {
+            Toast.makeText(this, "خطا در پخش فایل صوتی", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -333,7 +450,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         calculateRoute(start, target)
     }
 
-    // جستجوی هوشمند: ابتدا API نشان (در صورت ثبت کلید) و سپس موتور جهانی Photon (بدون تحریم)
     private fun searchAddressInIran(query: String) {
         binding.tvRouteSummary.text = "در حال جستجوی «$query»..."
         val neshanKey = getSharedPreferences("AradPrefs", Context.MODE_PRIVATE).getString("neshan_api_key", "") ?: ""
@@ -345,9 +461,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             val req = Request.Builder().url(url).header("Api-Key", neshanKey).build()
 
             client.newCall(req).enqueue(object : Callback {
-                override fun onFailure(call: Call, e: IOException) {
-                    searchWithPhotonFallback(query)
-                }
+                override fun onFailure(call: Call, e: IOException) { searchWithPhotonFallback(query) }
                 override fun onResponse(call: Call, response: Response) {
                     val body = response.body?.string() ?: return
                     try {
@@ -374,12 +488,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // موتور جستجوی پشتیبان بدون تحریم (Photon Komoot) با اولویت ایران
     private fun searchWithPhotonFallback(query: String) {
         val lat = currentLocation?.latitude ?: 35.6892
         val lon = currentLocation?.longitude ?: 51.3890
         val url = "https://photon.komoot.io/api/?q=${Uri.encode("$query ایران")}&lat=$lat&lon=$lon&limit=1"
-        val req = Request.Builder().url(url).header("User-Agent", "AradNavigator/2.0").build()
+        val req = Request.Builder().url(url).header("User-Agent", "AradNavigator/2.2").build()
 
         client.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -405,7 +518,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     } else {
                         runOnUiThread {
                             binding.tvRouteSummary.text = "مقصد «$query» پیدا نشد"
-                            speak("مکانی با این نام پیدا نشد. اسم شهر یا خیابان را دقیق‌تر بنویسید.")
+                            speak("مکانی با این نام پیدا نشد.")
                         }
                     }
                 } catch (e: Exception) {
@@ -415,7 +528,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         })
     }
 
-    // مسیریابی دقیق با API نشان یا Valhalla (پشتیبانی کامل از طرح ترافیک، آلودگی هوا و نوع وسیله)
     private fun calculateRoute(start: LatLng, end: LatLng) {
         val neshanKey = getSharedPreferences("AradPrefs", Context.MODE_PRIVATE).getString("neshan_api_key", "") ?: ""
 
@@ -448,7 +560,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // موتور مسیریابی بدون تحریم Valhalla (برای کارکرد بدون نیاز به API Key)
     private fun calculateRouteWithValhalla(start: LatLng, end: LatLng) {
         val costing = when (vehicleType) {
             "bike" -> "bicycle"
@@ -465,10 +576,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
         client.newCall(req).enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
-                runOnUiThread {
-                    // مسیریابی آفلاین مستقیم بین مبدا و مقصد
-                    drawRouteOnMap(listOf(start, end), "مسیر آفلاین", "بدون اینترنت")
-                }
+                runOnUiThread { drawRouteOnMap(listOf(start, end), "مسیر آفلاین", "بدون اینترنت") }
             }
             override fun onResponse(call: Call, response: Response) {
                 val body = response.body?.string() ?: return
@@ -501,7 +609,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    // مدیریت دانلود و مسیریابی آفلاین
     private fun showOfflineManagerDialog() {
         val options = arrayOf(
             "📥 دانلود نقشه آفلاین محدوده فعلی (برای استفاده بدون اینترنت)",
@@ -514,7 +621,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     downloadCurrentRegionOffline()
                 } else {
                     isOfflineMode = !isOfflineMode
-                    binding.tvTrafficStatus.text = if (isOfflineMode) "حالت آفلاین فعال است (بدون مصرف اینترنت)" else "حالت آنلاین فعال است"
+                    binding.tvTrafficStatus.text = if (isOfflineMode) "حالت آفلاین فعال است" else "حالت آنلاین فعال است"
                     speak(if (isOfflineMode) "حالت آفلاین فعال شد" else "حالت آنلاین فعال شد")
                 }
             }
@@ -547,13 +654,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     override fun mapboxTileCountLimitExceeded(limit: Long) {}
                 })
             }
-            override fun onError(error: String) {
-                Toast.makeText(this@MainActivity, "خطا در دانلود آفلاین: $error", Toast.LENGTH_SHORT).show()
-            }
+            override fun onError(error: String) {}
         })
     }
 
-    // تنظیمات طرح ترافیک + وارد کردن کلید API نشان
     private fun showNavigationSettingsDialog() {
         val items = arrayOf(
             "عدم ورود به طرح ترافیک",
@@ -570,9 +674,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                     2 -> routePreference = if (isChecked) "optimal" else "fastest"
                 }
             }
-            .setNeutralButton("تنظیم کلید API نشان") { _, _ ->
-                showNeshanApiKeyDialog()
-            }
+            .setNeutralButton("تنظیم کلید API نشان") { _, _ -> showNeshanApiKeyDialog() }
             .setPositiveButton("تایید") { _, _ ->
                 val s = currentLocation; val e = destinationLocation
                 if (s != null && e != null) calculateRoute(s, e)
@@ -588,7 +690,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         AlertDialog.Builder(this)
             .setTitle("اتصال به سرویس نقشه نشان")
-            .setMessage("کلید رایگان خود را از developer.neshan.org دریافت و اینجا وارد کنید تا جستجو و ترافیک دقیق نشان فعال شود:")
+            .setMessage("کلید سرویس خود را از platform.neshan.org دریافت و وارد کنید:")
             .setView(input)
             .setPositiveButton("ذخیره") { _, _ ->
                 prefs.edit().putString("neshan_api_key", input.text.toString().trim()).apply()
@@ -686,9 +788,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
         if (text.contains("آهنگ") || text.contains("موزیک")) {
-            awaitingMusicGenre = true
-            speak("چه سبکی پخش کنم؟ شاد، غمگین، رپ یا قدیمی؟")
-            handler.postDelayed({ startVoiceRecognition() }, 2500)
+            openMusicGenreSelector()
             return
         }
         if (isKeepAwakeActive && !text.contains("بریم")) {
@@ -709,22 +809,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             return
         }
         searchAddressInIran(cleanName)
-    }
-
-    private fun playMusicByGenre(genre: String, title: String) {
-        try {
-            mediaPlayer?.release()
-            val afd = assets.openFd("music/${genre}_1.mp3")
-            mediaPlayer = MediaPlayer().apply {
-                setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                setVolume(0.45f, 0.45f)
-                prepare()
-                start()
-            }
-            speak("در حال پخش $title. مسیریاب همچنان فعال است.")
-        } catch (e: Exception) {
-            speak("فایل $title در پوشه موسیقی برنامه پیدا نشد، اما مسیریاب در حال کار است.")
-        }
     }
 
     private fun showSavePlaceDialog() {
@@ -749,7 +833,6 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .show()
     }
 
-    // پخش صوتی مطمئن (حتی اگر موتور TTS فارسی روی گوشی نصب نباشد)
     private fun speak(text: String) {
         Toast.makeText(this, "🔊 $text", Toast.LENGTH_SHORT).show()
         if (isTtsReady) {

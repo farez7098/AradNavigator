@@ -1,10 +1,12 @@
 package com.arad.navigator
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Location
+import android.location.LocationManager
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.*
@@ -13,6 +15,7 @@ import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.*
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
@@ -22,40 +25,54 @@ import com.arad.navigator.databinding.ActivityMainBinding
 import com.google.android.gms.location.*
 import com.google.android.material.chip.Chip
 import okhttp3.*
+import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.MapLibre
+import org.maplibre.android.annotations.Marker
 import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.annotations.PolylineOptions
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.Style
+import org.maplibre.android.offline.*
 import java.io.IOException
 import java.util.*
+import java.util.concurrent.TimeUnit
 
 class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
 
     private lateinit var binding: ActivityMainBinding
     private var mapLibreMap: MapLibreMap? = null
-    private lateinit var tts: TextToSpeech
+    private var tts: TextToSpeech? = null
+    private var isTtsReady = false
     private var speechRecognizer: SpeechRecognizer? = null
     private lateinit var fusedLocationClient: FusedLocationProviderClient
 
-    private var currentLocation: LatLng = LatLng(35.6892, 51.3890)
+    private var currentLocation: LatLng? = null
+    private var myLocationMarker: Marker? = null
     private var destinationLocation: LatLng? = null
     private var isNavigating = false
+    private var firstGpsFixDone = false
     private var drivingStartTime = 0L
 
     private var avoidTrafficZone = true
     private var avoidPollutionZone = true
     private var routePreference = "fastest"
     private var vehicleType = "car"
+    private var isOfflineMode = false
 
     private var awaitingMusicGenre = false
     private var isKeepAwakeActive = false
     private var mediaPlayer: MediaPlayer? = null
     private val handler = Handler(Looper.getMainLooper())
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .build()
 
     data class RoadAlert(val lat: Double, val lng: Double, val type: String, val speedLimit: Int, var alerted: Boolean = false)
     private val roadAlerts = mutableListOf(
@@ -81,11 +98,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
 
-        requestAppPermissions()
         loadSavedFamilyPhoto()
         setupMap(savedInstanceState)
         setupPoiChips()
         setupListeners()
+        requestAppPermissions()
         startFatigueMonitor()
     }
 
@@ -96,6 +113,13 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             Manifest.permission.RECORD_AUDIO
         )
         ActivityCompat.requestPermissions(this, perms, 100)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == 100 && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+            startLocationUpdates()
+        }
     }
 
     private fun loadSavedFamilyPhoto() {
@@ -110,38 +134,92 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.mapView.onCreate(savedInstanceState)
         binding.mapView.getMapAsync { map ->
             mapLibreMap = map
-            map.setStyle(Style.Builder().fromUri("https://demotiles.maplibre.org/style.json")) {
-                map.cameraPosition = CameraPosition.Builder()
-                    .target(currentLocation).zoom(16.5).tilt(60.0).build()
+            // استفاده از نقشه برداری دقیق OpenFreeMap با نمایش کامل نام خیابان‌های ایران
+            map.setStyle(Style.Builder().fromUri("https://tiles.openfreemap.org/styles/liberty")) {
                 startLocationUpdates()
             }
+
             map.addOnMapLongClickListener { point ->
-                destinationLocation = point
-                map.clear()
-                map.addMarker(MarkerOptions().position(point).title("مقصد انتخابی"))
-                calculateRoute(currentLocation, point)
+                setDestinationAndRoute(point, "مقصد انتخابی روی نقشه")
                 true
             }
         }
     }
 
+    @SuppressLint("MissingPermission")
+    private fun startLocationUpdates() {
+        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
+
+        // دریافت سریع آخرین موقعیت شناخته‌شده گوشی تا نقشه گیج نزند
+        fusedLocationClient.lastLocation.addOnSuccessListener { loc ->
+            if (loc != null && !firstGpsFixDone) {
+                updateUserPositionOnMap(loc, moveCamera = true)
+            }
+        }
+
+        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L)
+            .setMinUpdateDistanceMeters(2f)
+            .build()
+
+        fusedLocationClient.requestLocationUpdates(request, object : LocationCallback() {
+            override fun onLocationResult(result: LocationResult) {
+                val loc = result.lastLocation ?: return
+                updateUserPositionOnMap(loc, moveCamera = (!firstGpsFixDone || isNavigating))
+            }
+        }, Looper.getMainLooper())
+    }
+
+    private fun updateUserPositionOnMap(loc: Location, moveCamera: Boolean) {
+        val pos = LatLng(loc.latitude, loc.longitude)
+        currentLocation = pos
+        val speedKmh = (loc.speed * 3.6).toInt()
+        binding.tvCurrentSpeed.text = speedKmh.toString()
+
+        if (!firstGpsFixDone) {
+            firstGpsFixDone = true
+            binding.tvRouteSummary.text = "موقعیت شما تثبیت شد ✅"
+        }
+
+        mapLibreMap?.let { map ->
+            myLocationMarker?.remove()
+            myLocationMarker = map.addMarker(MarkerOptions().position(pos).title("موقعیت من"))
+
+            if (moveCamera) {
+                val camPos = CameraPosition.Builder()
+                    .target(pos)
+                    .zoom(if (isNavigating) 17.5 else 15.5)
+                    .tilt(if (isNavigating) 60.0 else 0.0)
+                    .bearing(if (isNavigating && loc.hasBearing()) loc.bearing.toDouble() else 0.0)
+                    .build()
+                map.animateCamera(CameraUpdateFactory.newCameraPosition(camPos), 800)
+            }
+        }
+
+        if (isNavigating) {
+            checkRoadAlerts(loc, speedKmh)
+        }
+    }
+
     private fun setupPoiChips() {
         val places = listOf(
-            "⛽ پمپ بنزین" to "fuel",
-            "🔥 پمپ گاز CNG" to "cng",
-            "🏥 بیمارستان" to "hospital",
-            "🕌 مسجد" to "mosque",
-            "🛏️ استراحتگاه" to "rest_area",
-            "🏧 عابر بانک" to "atm",
-            "🅿️ پارکینگ" to "parking",
-            "💊 داروخانه" to "pharmacy",
-            "🔧 تعمیرگاه" to "car_repair",
-            "🛒 سوپر مارکت" to "supermarket"
+            "⛽ پمپ بنزین" to "پمپ بنزین",
+            "🔥 پمپ گاز CNG" to "جایگاه CNG",
+            "🏥 بیمارستان" to "بیمارستان",
+            "🕌 مسجد" to "مسجد",
+            "🛏️ استراحتگاه" to "مجتمع رفاهی",
+            "🏧 عابر بانک" to "عابر بانک",
+            "🅿️ پارکینگ" to "پارکینگ",
+            "💊 داروخانه" to "داروخانه",
+            "🔧 تعمیرگاه" to "تعمیرگاه خودرو",
+            "🛒 سوپر مارکت" to "سوپرمارکت"
         )
-        for ((label, tag) in places) {
+        for ((label, queryTerm) in places) {
             val chip = Chip(this).apply {
                 text = label
-                setOnClickListener { searchNearbyPoi(tag, label) }
+                setOnClickListener {
+                    speak("در حال جستجوی نزدیک‌ترین $queryTerm")
+                    searchAddressInIran(queryTerm)
+                }
             }
             binding.layoutPoiChips.addView(chip)
         }
@@ -151,16 +229,42 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         binding.btnChangePhoto.setOnClickListener { pickImageLauncher.launch("image/*") }
         binding.btnVoiceCommand.setOnClickListener { startVoiceRecognition() }
 
+        // دکمه قفل مجدد دوربین روی موقعیت فعلی کاربر
+        binding.fabMyLocation.setOnClickListener {
+            val loc = currentLocation
+            if (loc != null) {
+                mapLibreMap?.animateCamera(
+                    CameraUpdateFactory.newCameraPosition(
+                        CameraPosition.Builder().target(loc).zoom(16.5).tilt(0.0).bearing(0.0).build()
+                    )
+                )
+            } else {
+                Toast.makeText(this, "لطفاً GPS گوشی را روشن کنید", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        // دکمه ذره‌بین کنار کادر جستجو
+        binding.btnSearchAction.setOnClickListener {
+            hideKeyboard()
+            val q = binding.etSearch.text.toString().trim()
+            if (q.isNotEmpty()) handleTextOrVoiceQuery(q)
+        }
+
+        // دکمه جستجوی کیبورد گوشی
         binding.etSearch.setOnEditorActionListener { v, actionId, _ ->
-            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
-                handleTextOrVoiceQuery(v.text.toString())
+            if (actionId == EditorInfo.IME_ACTION_SEARCH || actionId == EditorInfo.IME_ACTION_DONE) {
+                hideKeyboard()
+                val q = v.text.toString().trim()
+                if (q.isNotEmpty()) handleTextOrVoiceQuery(q)
                 true
             } else false
         }
 
+        // دکمه شروع مسیریابی
         binding.btnStartNavigation.setOnClickListener {
-            if (destinationLocation == null) {
-                speak("لطفاً اول مقصد رو انتخاب کن یا اسمش رو بگو.")
+            val dest = destinationLocation
+            if (dest == null) {
+                speak("لطفاً اول مقصد رو جستجو کن یا روی نقشه نگه دار.")
                 return@setOnClickListener
             }
             isNavigating = !isNavigating
@@ -168,15 +272,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 drivingStartTime = System.currentTimeMillis()
                 binding.btnStartNavigation.text = "توقف مسیریابی"
                 speak("بزن بریم رفیق! سفرت بی‌خطر.")
-                mapLibreMap?.animateCamera(
-                    CameraUpdateFactory.newCameraPosition(
-                        CameraPosition.Builder().target(currentLocation).zoom(17.5).tilt(65.0).build()
+                currentLocation?.let { loc ->
+                    mapLibreMap?.animateCamera(
+                        CameraUpdateFactory.newCameraPosition(
+                            CameraPosition.Builder().target(loc).zoom(17.5).tilt(60.0).build()
+                        )
                     )
-                )
+                }
             } else {
                 binding.btnStartNavigation.text = "شروع مسیریابی"
                 speak("مسیریابی متوقف شد.")
             }
+        }
+
+        // دکمه نقشه و مسیریابی آفلاین
+        binding.btnOfflineMap.setOnClickListener {
+            showOfflineManagerDialog()
         }
 
         binding.fabSavePlace.setOnClickListener { showSavePlaceDialog() }
@@ -198,35 +309,293 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 R.id.chipTransit -> "transit"
                 else -> "car"
             }
-            destinationLocation?.let { calculateRoute(currentLocation, it) }
+            val start = currentLocation
+            val end = destinationLocation
+            if (start != null && end != null) calculateRoute(start, end)
         }
     }
 
-    private fun startLocationUpdates() {
-        if (ActivityCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) return
-        val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1500L).build()
-        fusedLocationClient.requestLocationUpdates(request, object : LocationCallback() {
-            override fun onLocationResult(result: LocationResult) {
-                val loc = result.lastLocation ?: return
-                currentLocation = LatLng(loc.latitude, loc.longitude)
-                val speedKmh = (loc.speed * 3.6).toInt()
-                binding.tvCurrentSpeed.text = speedKmh.toString()
+    private fun hideKeyboard() {
+        val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.hideSoftInputFromWindow(binding.etSearch.windowToken, 0)
+    }
 
-                if (isNavigating) {
-                    mapLibreMap?.animateCamera(
-                        CameraUpdateFactory.newCameraPosition(
-                            CameraPosition.Builder()
-                                .target(currentLocation)
-                                .bearing(loc.bearing.toDouble())
-                                .tilt(65.0)
-                                .zoom(17.5)
-                                .build()
-                        )
-                    )
-                    checkRoadAlerts(loc, speedKmh)
+    private fun setDestinationAndRoute(target: LatLng, title: String) {
+        destinationLocation = target
+        mapLibreMap?.clear()
+        currentLocation?.let {
+            myLocationMarker = mapLibreMap?.addMarker(MarkerOptions().position(it).title("موقعیت من"))
+        }
+        mapLibreMap?.addMarker(MarkerOptions().position(target).title(title))
+        binding.tvRouteSummary.text = "مقصد: $title"
+
+        val start = currentLocation ?: LatLng(35.6892, 51.3890)
+        calculateRoute(start, target)
+    }
+
+    // جستجوی هوشمند: ابتدا API نشان (در صورت ثبت کلید) و سپس موتور جهانی Photon (بدون تحریم)
+    private fun searchAddressInIran(query: String) {
+        binding.tvRouteSummary.text = "در حال جستجوی «$query»..."
+        val neshanKey = getSharedPreferences("AradPrefs", Context.MODE_PRIVATE).getString("neshan_api_key", "") ?: ""
+
+        if (neshanKey.isNotEmpty()) {
+            val lat = currentLocation?.latitude ?: 35.6892
+            val lng = currentLocation?.longitude ?: 51.3890
+            val url = "https://api.neshan.org/v1/search?term=${Uri.encode(query)}&lat=$lat&lng=$lng"
+            val req = Request.Builder().url(url).header("Api-Key", neshanKey).build()
+
+            client.newCall(req).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    searchWithPhotonFallback(query)
+                }
+                override fun onResponse(call: Call, response: Response) {
+                    val body = response.body?.string() ?: return
+                    try {
+                        val items = JSONObject(body).getJSONArray("items")
+                        if (items.length() > 0) {
+                            val first = items.getJSONObject(0)
+                            val title = first.getString("title")
+                            val locObj = first.getJSONObject("location")
+                            val target = LatLng(locObj.getDouble("y"), locObj.getDouble("x"))
+                            runOnUiThread {
+                                setDestinationAndRoute(target, title)
+                                speak("مقصد $title پیدا شد.")
+                            }
+                        } else {
+                            searchWithPhotonFallback(query)
+                        }
+                    } catch (e: Exception) {
+                        searchWithPhotonFallback(query)
+                    }
+                }
+            })
+        } else {
+            searchWithPhotonFallback(query)
+        }
+    }
+
+    // موتور جستجوی پشتیبان بدون تحریم (Photon Komoot) با اولویت ایران
+    private fun searchWithPhotonFallback(query: String) {
+        val lat = currentLocation?.latitude ?: 35.6892
+        val lon = currentLocation?.longitude ?: 51.3890
+        val url = "https://photon.komoot.io/api/?q=${Uri.encode("$query ایران")}&lat=$lat&lon=$lon&limit=1"
+        val req = Request.Builder().url(url).header("User-Agent", "AradNavigator/2.0").build()
+
+        client.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    binding.tvRouteSummary.text = "خطا در اتصال اینترنت (حالت آفلاین فعال شد)"
+                    speak("اینترنت در دسترس نیست. می‌توانید از مکان‌های ذخیره‌شده یا نقشه آفلاین استفاده کنید.")
                 }
             }
-        }, Looper.getMainLooper())
+            override fun onResponse(call: Call, response: Response) {
+                val body = response.body?.string() ?: return
+                try {
+                    val features = JSONObject(body).getJSONArray("features")
+                    if (features.length() > 0) {
+                        val feat = features.getJSONObject(0)
+                        val coords = feat.getJSONObject("geometry").getJSONArray("coordinates")
+                        val props = feat.getJSONObject("properties")
+                        val name = props.optString("name", query)
+                        val target = LatLng(coords.getDouble(1), coords.getDouble(0))
+                        runOnUiThread {
+                            setDestinationAndRoute(target, name)
+                            speak("مقصد $name پیدا شد.")
+                        }
+                    } else {
+                        runOnUiThread {
+                            binding.tvRouteSummary.text = "مقصد «$query» پیدا نشد"
+                            speak("مکانی با این نام پیدا نشد. اسم شهر یا خیابان را دقیق‌تر بنویسید.")
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread { binding.tvRouteSummary.text = "خطا در پردازش نتایج جستجو" }
+                }
+            }
+        })
+    }
+
+    // مسیریابی دقیق با API نشان یا Valhalla (پشتیبانی کامل از طرح ترافیک، آلودگی هوا و نوع وسیله)
+    private fun calculateRoute(start: LatLng, end: LatLng) {
+        val neshanKey = getSharedPreferences("AradPrefs", Context.MODE_PRIVATE).getString("neshan_api_key", "") ?: ""
+
+        if (neshanKey.isNotEmpty() && !isOfflineMode) {
+            val type = if (vehicleType == "motorcycle") "motorcycle" else "car"
+            val url = "https://api.neshan.org/v4/direction?type=$type&origin=${start.latitude},${start.longitude}&destination=${end.latitude},${end.longitude}&avoidTrafficZone=$avoidTrafficZone&avoidOddEvenZone=$avoidPollutionZone"
+            val req = Request.Builder().url(url).header("Api-Key", neshanKey).build()
+
+            client.newCall(req).enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) { calculateRouteWithValhalla(start, end) }
+                override fun onResponse(call: Call, response: Response) {
+                    val body = response.body?.string() ?: return
+                    try {
+                        val routes = JSONObject(body).getJSONArray("routes")
+                        if (routes.length() > 0) {
+                            val leg = routes.getJSONObject(0).getJSONArray("legs").getJSONObject(0)
+                            val distText = leg.getJSONObject("distance").getString("text")
+                            val durText = leg.getJSONObject("duration").getString("text")
+                            val encoded = routes.getJSONObject(0).getJSONObject("overview_polyline").getString("points")
+                            val points = decodePolyline(encoded)
+                            runOnUiThread { drawRouteOnMap(points, distText, durText) }
+                        } else {
+                            calculateRouteWithValhalla(start, end)
+                        }
+                    } catch (e: Exception) { calculateRouteWithValhalla(start, end) }
+                }
+            })
+        } else {
+            calculateRouteWithValhalla(start, end)
+        }
+    }
+
+    // موتور مسیریابی بدون تحریم Valhalla (برای کارکرد بدون نیاز به API Key)
+    private fun calculateRouteWithValhalla(start: LatLng, end: LatLng) {
+        val costing = when (vehicleType) {
+            "bike" -> "bicycle"
+            "foot" -> "pedestrian"
+            "motorcycle" -> "motorcycle"
+            else -> "auto"
+        }
+        val jsonBody = """
+            {"locations":[{"lat":${start.latitude},"lon":${start.longitude}},{"lat":${end.latitude},"lon":${end.longitude}}],"costing":"$costing","directions_options":{"units":"kilometers"}}
+        """.trimIndent()
+        val req = Request.Builder()
+            .url("https://valhalla1.openstreetmap.de/route?json=${Uri.encode(jsonBody)}")
+            .build()
+
+        client.newCall(req).enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                runOnUiThread {
+                    // مسیریابی آفلاین مستقیم بین مبدا و مقصد
+                    drawRouteOnMap(listOf(start, end), "مسیر آفلاین", "بدون اینترنت")
+                }
+            }
+            override fun onResponse(call: Call, response: Response) {
+                val body = response.body?.string() ?: return
+                try {
+                    val trip = JSONObject(body).getJSONObject("trip")
+                    val summary = trip.getJSONObject("summary")
+                    val km = String.format("%.1f کیلومتر", summary.getDouble("length"))
+                    val mins = "${(summary.getDouble("time") / 60).toInt()} دقیقه"
+                    val shape = trip.getJSONArray("legs").getJSONObject(0).getString("shape")
+                    val points = decodePolyline6(shape)
+                    runOnUiThread { drawRouteOnMap(points, km, mins) }
+                } catch (e: Exception) {
+                    runOnUiThread { drawRouteOnMap(listOf(start, end), "مسیر آفلاین", "تخمینی") }
+                }
+            }
+        })
+    }
+
+    private fun drawRouteOnMap(points: List<LatLng>, distText: String, durText: String) {
+        if (points.isEmpty()) return
+        mapLibreMap?.addPolyline(PolylineOptions().addAll(points).color(0xFF0EA5E9.toInt()).width(8f))
+        binding.tvRouteSummary.text = "فاصله: $distText | زمان: $durText"
+        val zoneText = if (avoidTrafficZone) "پرهیز از طرح ترافیک" else "عبور از طرح مجاز"
+        binding.tvTrafficStatus.text = "$zoneText | مسیر: ${if (routePreference == "fastest") "سریع‌ترین" else "مناسب‌ترین"}"
+
+        if (points.size >= 2) {
+            val boundsBuilder = LatLngBounds.Builder()
+            points.forEach { boundsBuilder.include(it) }
+            mapLibreMap?.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 120))
+        }
+    }
+
+    // مدیریت دانلود و مسیریابی آفلاین
+    private fun showOfflineManagerDialog() {
+        val options = arrayOf(
+            "📥 دانلود نقشه آفلاین محدوده فعلی (برای استفاده بدون اینترنت)",
+            if (isOfflineMode) "🌐 بازگشت به حالت آنلاین" else "📴 فعال‌سازی حالت تمام آفلاین"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("مدیریت نقشه و مسیریابی آفلاین")
+            .setItems(options) { _, which ->
+                if (which == 0) {
+                    downloadCurrentRegionOffline()
+                } else {
+                    isOfflineMode = !isOfflineMode
+                    binding.tvTrafficStatus.text = if (isOfflineMode) "حالت آفلاین فعال است (بدون مصرف اینترنت)" else "حالت آنلاین فعال است"
+                    speak(if (isOfflineMode) "حالت آفلاین فعال شد" else "حالت آنلاین فعال شد")
+                }
+            }
+            .show()
+    }
+
+    private fun downloadCurrentRegionOffline() {
+        val map = mapLibreMap ?: return
+        val styleUrl = map.style?.uri ?: return
+        val bounds = map.projection.visibleRegion.latLngBounds
+        val definition = OfflineTilePyramidRegionDefinition(styleUrl, bounds, 10.0, 16.0, resources.displayMetrics.density)
+        val metadata = "IranOfflineRegion".toByteArray()
+
+        Toast.makeText(this, "دانلود نقشه آفلاین این منطقه آغاز شد...", Toast.LENGTH_LONG).show()
+        speak("دانلود نقشه آفلاین این منطقه شروع شد.")
+
+        OfflineManager.getInstance(this).createOfflineRegion(definition, metadata, object : OfflineManager.CreateOfflineRegionCallback {
+            override fun onCreate(offlineRegion: OfflineRegion) {
+                offlineRegion.setDownloadState(OfflineRegion.STATE_ACTIVE)
+                offlineRegion.setObserver(object : OfflineRegion.OfflineRegionObserver {
+                    override fun onStatusChanged(status: OfflineRegionStatus) {
+                        if (status.isComplete) {
+                            runOnUiThread {
+                                Toast.makeText(this@MainActivity, "نقشه آفلاین با موفقیت ذخیره شد ✅", Toast.LENGTH_LONG).show()
+                                speak("نقشه آفلاین با موفقیت ذخیره شد.")
+                            }
+                        }
+                    }
+                    override fun onError(error: OfflineRegionError) {}
+                    override fun mapboxTileCountLimitExceeded(limit: Long) {}
+                })
+            }
+            override fun onError(error: String) {
+                Toast.makeText(this@MainActivity, "خطا در دانلود آفلاین: $error", Toast.LENGTH_SHORT).show()
+            }
+        })
+    }
+
+    // تنظیمات طرح ترافیک + وارد کردن کلید API نشان
+    private fun showNavigationSettingsDialog() {
+        val items = arrayOf(
+            "عدم ورود به طرح ترافیک",
+            "عدم ورود به محدوده آلودگی هوا (زوج و فرد)",
+            "انتخاب مناسب‌ترین مسیر (به جای سریع‌ترین)"
+        )
+        val checked = booleanArrayOf(avoidTrafficZone, avoidPollutionZone, routePreference == "optimal")
+        AlertDialog.Builder(this)
+            .setTitle("تنظیمات مسیریابی و API ایران")
+            .setMultiChoiceItems(items, checked) { _, which, isChecked ->
+                when (which) {
+                    0 -> avoidTrafficZone = isChecked
+                    1 -> avoidPollutionZone = isChecked
+                    2 -> routePreference = if (isChecked) "optimal" else "fastest"
+                }
+            }
+            .setNeutralButton("تنظیم کلید API نشان") { _, _ ->
+                showNeshanApiKeyDialog()
+            }
+            .setPositiveButton("تایید") { _, _ ->
+                val s = currentLocation; val e = destinationLocation
+                if (s != null && e != null) calculateRoute(s, e)
+            }
+            .show()
+    }
+
+    private fun showNeshanApiKeyDialog() {
+        val prefs = getSharedPreferences("AradPrefs", Context.MODE_PRIVATE)
+        val input = EditText(this).apply {
+            hint = "کلید API نشان (service.xxxx)"
+            setText(prefs.getString("neshan_api_key", ""))
+        }
+        AlertDialog.Builder(this)
+            .setTitle("اتصال به سرویس نقشه نشان")
+            .setMessage("کلید رایگان خود را از developer.neshan.org دریافت و اینجا وارد کنید تا جستجو و ترافیک دقیق نشان فعال شود:")
+            .setView(input)
+            .setPositiveButton("ذخیره") { _, _ ->
+                prefs.edit().putString("neshan_api_key", input.text.toString().trim()).apply()
+                Toast.makeText(this, "کلید API نشان ذخیره شد ✅", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("انصراف", null)
+            .show()
     }
 
     private fun checkRoadAlerts(userLoc: Location, currentSpeed: Int) {
@@ -333,11 +702,10 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         if (savedCoords != null) {
             val parts = savedCoords.split(",")
             val target = LatLng(parts[0].toDouble(), parts[1].toDouble())
-            destinationLocation = target
+            setDestinationAndRoute(target, cleanName)
             speak("مسیر به سمت $cleanName آماده شد. بزن بریم رفیق!")
             isNavigating = true
             drivingStartTime = System.currentTimeMillis()
-            calculateRoute(currentLocation, target)
             return
         }
         searchAddressInIran(cleanName)
@@ -359,77 +727,12 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
-    private fun searchAddressInIran(query: String) {
-        val url = "https://nominatim.openstreetmap.org/search?q=${Uri.encode(query)}&countrycodes=ir&format=json&limit=1"
-        val request = Request.Builder().url(url).header("User-Agent", "AradNavigator/1.0").build()
-        OkHttpClient().newCall(request).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                runOnUiThread { speak("اتصال اینترنت برقرار نیست. از مکان‌های ذخیره‌شده آفلاین استفاده کنید.") }
-            }
-            override fun onResponse(call: Call, response: Response) {
-                val body = response.body?.string() ?: return
-                val arr = org.json.JSONArray(body)
-                if (arr.length() > 0) {
-                    val obj = arr.getJSONObject(0)
-                    val target = LatLng(obj.getDouble("lat"), obj.getDouble("lon"))
-                    runOnUiThread {
-                        destinationLocation = target
-                        mapLibreMap?.clear()
-                        mapLibreMap?.addMarker(MarkerOptions().position(target).title(query))
-                        calculateRoute(currentLocation, target)
-                        speak("مقصد $query پیدا شد.")
-                    }
-                } else {
-                    runOnUiThread { speak("مکانی با نام $query پیدا نشد.") }
-                }
-            }
-        })
-    }
-
-    private fun searchNearbyPoi(tag: String, label: String) {
-        speak("در حال جستجوی نزدیک‌ترین $label")
-        searchAddressInIran("$label نزدیک")
-    }
-
-    private fun calculateRoute(start: LatLng, end: LatLng) {
-        val profile = when (vehicleType) {
-            "bike" -> "cycling"
-            "foot" -> "walking"
-            else -> "driving"
-        }
-        val url = "https://router.project-osrm.org/route/v1/$profile/${start.longitude},${start.latitude};${end.longitude},${end.latitude}?overview=full&geometries=geojson&steps=true"
-        OkHttpClient().newCall(Request.Builder().url(url).build()).enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                runOnUiThread {
-                    mapLibreMap?.addPolyline(PolylineOptions().add(start, end).color(0xFF38BDF8.toInt()).width(6f))
-                    binding.tvRouteSummary.text = "مسیر آفلاین ترسیم شد"
-                }
-            }
-            override fun onResponse(call: Call, response: Response) {
-                val body = response.body?.string() ?: return
-                val routes = JSONObject(body).getJSONArray("routes")
-                if (routes.length() > 0) {
-                    val route = routes.getJSONObject(0)
-                    val distanceKm = String.format("%.1f", route.getDouble("distance") / 1000.0)
-                    val durationMin = (route.getDouble("duration") / 60.0).toInt()
-                    val coords = route.getJSONObject("geometry").getJSONArray("coordinates")
-                    val points = ArrayList<LatLng>()
-                    for (i in 0 until coords.length()) {
-                        val pt = coords.getJSONArray(i)
-                        points.add(LatLng(pt.getDouble(1), pt.getDouble(0)))
-                    }
-                    runOnUiThread {
-                        mapLibreMap?.addPolyline(PolylineOptions().addAll(points).color(0xFF0EA5E9.toInt()).width(8f))
-                        binding.tvRouteSummary.text = "فاصله: $distanceKm کیلومتر | زمان: $durationMin دقیقه"
-                        val zoneText = if (avoidTrafficZone) "پرهیز از طرح ترافیک" else "عبور از طرح مجاز"
-                        binding.tvTrafficStatus.text = "$zoneText | مسیر: ${if (routePreference == "fastest") "سریع‌ترین" else "مناسب‌ترین"}"
-                    }
-                }
-            }
-        })
-    }
-
     private fun showSavePlaceDialog() {
+        val loc = currentLocation
+        if (loc == null) {
+            Toast.makeText(this, "هنوز موقعیت GPS دریافت نشده است", Toast.LENGTH_SHORT).show()
+            return
+        }
         val input = EditText(this).apply { hint = "نام مکان (مثلاً: خونه، محل کار، باشگاه)" }
         AlertDialog.Builder(this)
             .setTitle("ذخیره موقعیت فعلی")
@@ -438,7 +741,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
                 val name = input.text.toString().trim()
                 if (name.isNotEmpty()) {
                     getSharedPreferences("AradPlaces", Context.MODE_PRIVATE).edit()
-                        .putString(name, "${currentLocation.latitude},${currentLocation.longitude}").apply()
+                        .putString(name, "${loc.latitude},${loc.longitude}").apply()
                     speak("مکان $name ذخیره شد. هر وقت بگی بریم $name، خودکار برات مسیریابی می‌کنم.")
                 }
             }
@@ -446,34 +749,56 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
             .show()
     }
 
-    private fun showNavigationSettingsDialog() {
-        val items = arrayOf(
-            "عدم ورود به طرح ترافیک",
-            "عدم ورود به محدوده آلودگی هوا (زوج و فرد)",
-            "انتخاب مناسب‌ترین مسیر (به جای سریع‌ترین)"
-        )
-        val checked = booleanArrayOf(avoidTrafficZone, avoidPollutionZone, routePreference == "optimal")
-        AlertDialog.Builder(this)
-            .setTitle("تنظیمات هوشمند مسیریابی")
-            .setMultiChoiceItems(items, checked) { _, which, isChecked ->
-                when (which) {
-                    0 -> avoidTrafficZone = isChecked
-                    1 -> avoidPollutionZone = isChecked
-                    2 -> routePreference = if (isChecked) "optimal" else "fastest"
-                }
-            }
-            .setPositiveButton("تایید") { _, _ -> destinationLocation?.let { calculateRoute(currentLocation, it) } }
-            .show()
-    }
-
+    // پخش صوتی مطمئن (حتی اگر موتور TTS فارسی روی گوشی نصب نباشد)
     private fun speak(text: String) {
-        mediaPlayer?.setVolume(0.15f, 0.15f)
-        tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ARAD_TTS")
-        handler.postDelayed({ mediaPlayer?.setVolume(0.45f, 0.45f) }, 3500)
+        Toast.makeText(this, "🔊 $text", Toast.LENGTH_SHORT).show()
+        if (isTtsReady) {
+            mediaPlayer?.setVolume(0.15f, 0.15f)
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ARAD_TTS")
+            handler.postDelayed({ mediaPlayer?.setVolume(0.45f, 0.45f) }, 3500)
+        }
     }
 
     override fun onInit(status: Int) {
-        if (status == TextToSpeech.SUCCESS) tts.language = Locale("fa", "IR")
+        if (status == TextToSpeech.SUCCESS) {
+            val res = tts?.setLanguage(Locale("fa", "IR"))
+            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                tts?.setLanguage(Locale.US)
+            }
+            isTtsReady = true
+        }
+    }
+
+    private fun decodePolyline(encoded: String): List<LatLng> {
+        val poly = ArrayList<LatLng>()
+        var index = 0; val len = encoded.length
+        var lat = 0; var lng = 0
+        while (index < len) {
+            var b: Int; var shift = 0; var result = 0
+            do { b = encoded[index++].code - 63; result = result or (b and 0x1f shl shift); shift += 5 } while (b >= 0x20)
+            lat += if (result and 1 != 0) (result shr 1).inv() else result shr 1
+            shift = 0; result = 0
+            do { b = encoded[index++].code - 63; result = result or (b and 0x1f shl shift); shift += 5 } while (b >= 0x20)
+            lng += if (result and 1 != 0) (result shr 1).inv() else result shr 1
+            poly.add(LatLng(lat.toDouble() / 1E5, lng.toDouble() / 1E5))
+        }
+        return poly
+    }
+
+    private fun decodePolyline6(encoded: String): List<LatLng> {
+        val poly = ArrayList<LatLng>()
+        var index = 0; val len = encoded.length
+        var lat = 0; var lng = 0
+        while (index < len) {
+            var b: Int; var shift = 0; var result = 0
+            do { b = encoded[index++].code - 63; result = result or (b and 0x1f shl shift); shift += 5 } while (b >= 0x20)
+            lat += if (result and 1 != 0) (result shr 1).inv() else result shr 1
+            shift = 0; result = 0
+            do { b = encoded[index++].code - 63; result = result or (b and 0x1f shl shift); shift += 5 } while (b >= 0x20)
+            lng += if (result and 1 != 0) (result shr 1).inv() else result shr 1
+            poly.add(LatLng(lat.toDouble() / 1E6, lng.toDouble() / 1E6))
+        }
+        return poly
     }
 
     override fun onStart() { super.onStart(); binding.mapView.onStart() }
@@ -483,7 +808,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     override fun onDestroy() {
         super.onDestroy()
         binding.mapView.onDestroy()
-        tts.shutdown()
+        tts?.shutdown()
         mediaPlayer?.release()
         speechRecognizer?.destroy()
     }

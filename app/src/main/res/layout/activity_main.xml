@@ -11,25 +11,27 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
+    <!-- پنل بالایی -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:padding="12dp">
 
+        <!-- نوار جستجو + دکمه آفلاین + تنظیمات API -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="56dp"
             app:cardCornerRadius="28dp"
-            app:cardBackgroundColor="#E61E293B"
+            app:cardBackgroundColor="#F21E293B"
             app:strokeColor="#38BDF8"
-            app:strokeWidth="1dp">
+            app:strokeWidth="1.5dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="match_parent"
                 android:gravity="center_vertical"
-                android:paddingHorizontal="16dp">
+                android:paddingHorizontal="12dp">
 
                 <ImageButton
                     android:id="@+id/btnSettings"
@@ -39,37 +41,56 @@
                     android:src="@android:drawable/ic_menu_preferences"
                     app:tint="#38BDF8" />
 
+                <ImageButton
+                    android:id="@+id/btnOfflineMap"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@android:drawable/stat_sys_download"
+                    app:tint="#10B981" />
+
                 <EditText
                     android:id="@+id/etSearch"
                     android:layout_width="0dp"
                     android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@null"
-                    android:hint="کجا بریم؟ (مثلاً: خونه، پمپ بنزین...)"
+                    android:hint="جستجوی مقصد در ایران..."
                     android:textColor="#FFFFFF"
                     android:textColorHint="#94A3B8"
                     android:textSize="14sp"
                     android:imeOptions="actionSearch"
+                    android:singleLine="true"
                     android:inputType="text"
-                    android:paddingHorizontal="12dp" />
+                    android:paddingHorizontal="8dp" />
+
+                <ImageButton
+                    android:id="@+id/btnSearchAction"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:src="@android:drawable/ic_menu_search"
+                    app:tint="#38BDF8" />
 
                 <ImageButton
                     android:id="@+id/btnVoiceCommand"
                     android:layout_width="40dp"
                     android:layout_height="40dp"
+                    android:layout_marginStart="4dp"
                     android:background="@drawable/bg_circle_accent"
                     android:src="@android:drawable/ic_btn_speak_now"
                     app:tint="#FFFFFF" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- کارت عکس خانوادگی -->
         <com.google.android.material.card.MaterialCardView
             android:id="@+id/cardFamily"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             app:cardCornerRadius="16dp"
-            app:cardBackgroundColor="#CC1E293B"
+            app:cardBackgroundColor="#D91E293B"
             app:strokeColor="#F59E0B"
             app:strokeWidth="1dp">
 
@@ -77,13 +98,13 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:orientation="horizontal"
-                android:padding="10dp"
+                android:padding="8dp"
                 android:gravity="center_vertical">
 
                 <com.google.android.material.imageview.ShapeableImageView
                     android:id="@+id/imgFamily"
-                    android:layout_width="54dp"
-                    android:layout_height="54dp"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
                     android:scaleType="centerCrop"
                     android:src="@android:drawable/ic_menu_gallery"
                     app:shapeAppearanceOverlay="@style/CircleImage" />
@@ -93,7 +114,7 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:orientation="vertical"
-                    android:paddingStart="12dp">
+                    android:paddingStart="10dp">
 
                     <TextView
                         android:layout_width="wrap_content"
@@ -101,31 +122,32 @@
                         android:text="چشم‌انتظار تو هستند ❤️"
                         android:textColor="#FBBF24"
                         android:textStyle="bold"
-                        android:textSize="13sp" />
+                        android:textSize="12sp" />
 
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:text="برای لبخند عزیزانت، با آرامش و مطمئن بران"
                         android:textColor="#E2E8F0"
-                        android:textSize="12sp" />
+                        android:textSize="11sp" />
                 </LinearLayout>
 
                 <TextView
                     android:id="@+id/btnChangePhoto"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="تغییر عکس"
+                    android:text="انتخاب عکس"
                     android:textColor="#38BDF8"
                     android:textSize="11sp"
                     android:padding="6dp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
+        <!-- نوار مکان‌های اطراف -->
         <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
+            android:layout_marginTop="6dp"
             android:scrollbars="none">
 
             <LinearLayout
@@ -136,6 +158,7 @@
         </HorizontalScrollView>
     </LinearLayout>
 
+    <!-- دکمه‌های کناری (شامل دکمه مکان فعلی GPS) -->
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -144,10 +167,21 @@
         android:padding="12dp">
 
         <com.google.android.material.floatingactionbutton.FloatingActionButton
+            android:id="@+id/fabMyLocation"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            app:fabSize="mini"
+            app:backgroundTint="#0284C7"
+            app:srcCompat="@android:drawable/ic_menu_mylocation"
+            app:tint="#FFFFFF" />
+
+        <com.google.android.material.floatingactionbutton.FloatingActionButton
             android:id="@+id/fabKeepAwake"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
+            app:fabSize="mini"
             app:backgroundTint="#8B5CF6"
             app:srcCompat="@android:drawable/ic_dialog_info"
             app:tint="#FFFFFF" />
@@ -157,6 +191,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
+            app:fabSize="mini"
             app:backgroundTint="#EC4899"
             app:srcCompat="@android:drawable/ic_media_play"
             app:tint="#FFFFFF" />
@@ -165,17 +200,19 @@
             android:id="@+id/fabSavePlace"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            app:fabSize="mini"
             app:backgroundTint="#10B981"
             app:srcCompat="@android:drawable/ic_input_add"
             app:tint="#FFFFFF" />
     </LinearLayout>
 
+    <!-- پنل پایینی -->
     <com.google.android.material.card.MaterialCardView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         app:cardCornerRadius="24dp"
-        app:cardBackgroundColor="#F21E293B"
+        app:cardBackgroundColor="#F51E293B"
         android:layout_margin="10dp">
 
         <LinearLayout
@@ -191,8 +228,8 @@
                 android:orientation="horizontal">
 
                 <LinearLayout
-                    android:layout_width="76dp"
-                    android:layout_height="76dp"
+                    android:layout_width="72dp"
+                    android:layout_height="72dp"
                     android:background="@drawable/bg_speedometer"
                     android:gravity="center"
                     android:orientation="vertical">
@@ -203,7 +240,7 @@
                         android:layout_height="wrap_content"
                         android:text="0"
                         android:textColor="#FFFFFF"
-                        android:textSize="22sp"
+                        android:textSize="20sp"
                         android:textStyle="bold" />
 
                     <TextView
@@ -212,7 +249,7 @@
                         android:layout_height="wrap_content"
                         android:text="مجاز: 80"
                         android:textColor="#F87171"
-                        android:textSize="11sp" />
+                        android:textSize="10sp" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -226,7 +263,7 @@
                         android:id="@+id/tvRouteSummary"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="مقصد را انتخاب کنید یا فرمان صوتی بدهید"
+                        android:text="در حال دریافت موقعیت GPS..."
                         android:textColor="#FFFFFF"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -235,62 +272,68 @@
                         android:id="@+id/tvTrafficStatus"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="حالت آفلاین و آنلاین آماده | طرح ترافیک: غیرفعال"
+                        android:text="برای انتخاب مقصد، جستجو کنید یا روی نقشه نگه دارید"
                         android:textColor="#94A3B8"
-                        android:textSize="12sp"
+                        android:textSize="11sp"
                         android:layout_marginTop="4dp" />
                 </LinearLayout>
             </LinearLayout>
 
-            <com.google.android.material.chip.ChipGroup
-                android:id="@+id/chipGroupVehicle"
+            <HorizontalScrollView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                app:singleSelection="true">
+                android:layout_marginTop="6dp"
+                android:scrollbars="none">
 
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipCar"
-                    style="@style/Widget.Material3.Chip.Filter"
+                <com.google.android.material.chip.ChipGroup
+                    android:id="@+id/chipGroupVehicle"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:checked="true"
-                    android:text="🚗 خودرو" />
+                    app:singleSelection="true">
 
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipMoto"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="🏍️ موتور" />
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipCar"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:checked="true"
+                        android:text="🚗 خودرو" />
 
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipBike"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="🚲 دوچرخه" />
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipMoto"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="🏍️ موتور" />
 
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipWalk"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="🚶 پیاده" />
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipBike"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="🚲 دوچرخه" />
 
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipTransit"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="🚌 مترو/اتوبوس" />
-            </com.google.android.material.chip.ChipGroup>
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipWalk"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="🚶 پیاده" />
+
+                    <com.google.android.material.chip.Chip
+                        android:id="@+id/chipTransit"
+                        style="@style/Widget.Material3.Chip.Filter"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="🚌 مترو/اتوبوس" />
+                </com.google.android.material.chip.ChipGroup>
+            </HorizontalScrollView>
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnStartNavigation"
                 android:layout_width="match_parent"
                 android:layout_height="52dp"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:text="شروع مسیریابی"
                 android:textSize="16sp"
                 android:textStyle="bold"

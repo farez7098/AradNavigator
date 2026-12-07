@@ -18,8 +18,65 @@
         android:orientation="vertical"
         android:padding="12dp">
 
-        <!-- نوار جستجو + دکمه آفلاین + تنظیمات API -->
+        <!-- کارت راهنمای گام‌به‌گام پیچ بعدی (نمایش هنگام مسیریابی فعال) -->
         <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardTurnInstruction"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:visibility="gone"
+            android:layout_marginBottom="8dp"
+            app:cardCornerRadius="20dp"
+            app:cardBackgroundColor="#0284C7"
+            app:strokeColor="#38BDF8"
+            app:strokeWidth="2dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:padding="14dp"
+                android:gravity="center_vertical">
+
+                <TextView
+                    android:id="@+id/tvTurnArrow"
+                    android:layout_width="54dp"
+                    android:layout_height="54dp"
+                    android:background="@drawable/bg_speedometer"
+                    android:gravity="center"
+                    android:text="⬆️"
+                    android:textSize="26sp" />
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:orientation="vertical"
+                    android:paddingStart="14dp">
+
+                    <TextView
+                        android:id="@+id/tvTurnDistance"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="در حال محاسبه..."
+                        android:textColor="#FEF08A"
+                        android:textStyle="bold"
+                        android:textSize="18sp" />
+
+                    <TextView
+                        android:id="@+id/tvTurnStreet"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="در مسیر حرکت کنید"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp"
+                        android:maxLines="2" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+
+        <!-- نوار جستجو -->
+        <com.google.android.material.card.MaterialCardView
+            android:id="@+id/cardSearchBar"
             android:layout_width="match_parent"
             android:layout_height="56dp"
             app:cardCornerRadius="28dp"
@@ -55,7 +112,7 @@
                     android:layout_height="match_parent"
                     android:layout_weight="1"
                     android:background="@null"
-                    android:hint="جستجوی مقصد در ایران..."
+                    android:hint="کجا بریم؟ (مثلاً: میدان آزادی، خونه...)"
                     android:textColor="#FFFFFF"
                     android:textColorHint="#94A3B8"
                     android:textSize="14sp"
@@ -143,7 +200,7 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
 
-        <!-- نوار مکان‌های اطراف -->
+        <!-- مکان‌های اطراف -->
         <HorizontalScrollView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -158,7 +215,7 @@
         </HorizontalScrollView>
     </LinearLayout>
 
-    <!-- دکمه‌های کناری (شامل دکمه مکان فعلی GPS) -->
+    <!-- دکمه‌های کناری -->
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
@@ -272,7 +329,7 @@
                         android:id="@+id/tvTrafficStatus"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="برای انتخاب مقصد، جستجو کنید یا روی نقشه نگه دارید"
+                        android:text="کلید API نشان را در تنظیمات وارد کنید"
                         android:textColor="#94A3B8"
                         android:textSize="11sp"
                         android:layout_marginTop="4dp" />
